@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Manual WebRTC Audio Call</title>
+    <title>Manual WebRTC Group Call</title>
     <style>
       body {
         font-family: Arial, sans-serif;
@@ -20,29 +20,34 @@
         border-radius: 8px;
         box-shadow: 0 2px 5px rgba(0, 0, 0, 0.1);
       }
-      textarea {
+      textarea,
+      input {
         width: 100%;
+        box-sizing: border-box;
+        margin-top: 5px;
+      }
+      textarea {
         height: 110px;
         font-family: monospace;
         font-size: 12px;
-        margin-top: 5px;
-        box-sizing: border-box;
+      }
+      input {
+        padding: 8px;
       }
       button {
         background: #007bff;
-        color: white;
-        border: none;
+        color: #fff;
+        border: 0;
         padding: 10px 15px;
         border-radius: 4px;
         cursor: pointer;
-        margin-right: 5px;
-        margin-top: 5px;
+        margin: 5px 5px 0 0;
       }
       button:hover:not(:disabled) {
         background: #0056b3;
       }
       button:disabled {
-        background: #cccccc;
+        background: #ccc;
         cursor: not-allowed;
       }
       button.secondary {
@@ -53,7 +58,7 @@
       }
       audio {
         width: 100%;
-        margin-top: 10px;
+        margin-top: 8px;
       }
       .step-title {
         font-weight: bold;
@@ -83,67 +88,68 @@
         background: #f8d7da;
         color: #721c24;
       }
-      .conn {
-        font-size: 14px;
-        font-weight: bold;
-        margin-bottom: 20px;
+      .peer {
+        border-top: 1px solid #eee;
+        padding: 10px 0;
       }
     </style>
   </head>
   <body>
-    <h2>🎙️ Manual WebRTC Audio Call</h2>
-    <p>A zero-server peer-to-peer audio chat using copy/paste signaling.</p>
+    <h2>🎙️ Manual WebRTC Group Call</h2>
+    <p>
+      Peer-to-peer group audio with copy/paste signaling. Use headphones to
+      avoid echo. Works best with up to about 6 people.
+    </p>
 
     <div id="status" class="status">Ready.</div>
-    <div id="connState" class="conn">Connection: not started</div>
 
     <div class="card">
-      <h3>Remote Audio</h3>
-      <audio id="remoteAudio" autoplay controls></audio>
+      <label for="nameBox"><b>Your name</b></label>
+      <input id="nameBox" maxlength="30" placeholder="e.g. Sam" />
+      <button id="muteBtn" class="secondary">Mute</button>
+      <button id="leaveBtn" class="secondary">Leave call</button>
     </div>
 
     <div class="card">
-      <div class="step-title">Step 1: Caller</div>
-      <p class="hint">
-        Starts the call. Generates an offer after your microphone is ready.
-      </p>
-      <button id="startCallBtn">1. Generate Offer</button>
+      <h3>Participants</h3>
+      <div id="peers" class="hint">Nobody else yet.</div>
     </div>
 
     <div class="card">
-      <div class="step-title">Step 2: Receiver</div>
+      <div class="step-title">Host (one person)</div>
       <p class="hint">
-        Paste the caller's offer below, then generate your answer.
+        For each guest: create an invite, send it, paste their reply below, then
+        add them.
       </p>
+      <button id="inviteBtn">1. Create invite</button>
+      <button id="addBtn">3. Add guest from reply</button>
+    </div>
+
+    <div class="card">
+      <div class="step-title">Guest (everyone else)</div>
+      <p class="hint">
+        Paste the host's invite below, then send your reply back to the host.
+        You will be connected to the other guests automatically.
+      </p>
+      <button id="joinBtn">2. Join and create reply</button>
+    </div>
+
+    <div class="card">
+      <div class="step-title">Inbox (paste what you received)</div>
       <textarea
         id="incomingBox"
-        placeholder="Paste the other person's text here..."
+        placeholder="Paste the invite or reply here..."
       ></textarea>
-      <button id="answerCallBtn">2. Accept Offer &amp; Generate Answer</button>
-    </div>
-
-    <div class="card">
-      <div class="step-title">Step 3: Caller</div>
-      <p class="hint">
-        Paste the receiver's answer into the box above, then finish the
-        connection.
-      </p>
-      <button id="finalizeCallBtn">3. Complete Connection with Answer</button>
     </div>
 
     <div class="card">
       <div class="step-title">Outbox (send this to the other person)</div>
-      <p class="hint">
-        This fills in automatically once network addresses are gathered (usually
-        1–3 seconds).
-      </p>
       <textarea
         id="outgoingBox"
         readonly
         placeholder="Your handshake code will appear here..."
       ></textarea>
       <button id="copyBtn" class="secondary">Copy</button>
-      <button id="resetBtn" class="secondary">Reset</button>
     </div>
 
     <script>
@@ -151,56 +157,83 @@
         iceServers: [{ urls: "stun:stun.l.google.com:19302" }],
       };
       const ICE_TIMEOUT_MS = 8000;
+      const $ = (id) => document.getElementById(id);
+      const randomId = () => Math.random().toString(36).slice(2, 10);
 
-      const els = {
-        status: document.getElementById("status"),
-        connState: document.getElementById("connState"),
-        startBtn: document.getElementById("startCallBtn"),
-        answerBtn: document.getElementById("answerCallBtn"),
-        finalizeBtn: document.getElementById("finalizeCallBtn"),
-        copyBtn: document.getElementById("copyBtn"),
-        resetBtn: document.getElementById("resetBtn"),
-        incoming: document.getElementById("incomingBox"),
-        outgoing: document.getElementById("outgoingBox"),
-        remoteAudio: document.getElementById("remoteAudio"),
-      };
-
-      // role: null (idle) | 'caller-waiting' | 'caller-done' | 'receiver-done'
-      let pc = null;
+      let myId = randomId();
+      let role = null; // null | 'host' | 'guest'
+      let hostId = null; // guest only
+      let pending = null; // host only: { peer, invite } awaiting a reply
       let localStream = null;
-      let role = null;
+      let muted = false;
       let busy = false;
+      let session = 0; // bumps on Leave so stale async work is discarded
+      const peers = new Map(); // id -> peer
 
-      // ---------- UI helpers ----------
+      // ---------- UI ----------
 
       function setStatus(message, type = "") {
-        els.status.textContent = message;
-        els.status.className = "status " + type;
-      }
-
-      function setConnState(text) {
-        els.connState.textContent = "Connection: " + text;
+        $("status").textContent = message;
+        $("status").className = "status " + type;
       }
 
       function updateButtons() {
         const canUseMic = !!navigator.mediaDevices;
-        const idle = role === null;
-
-        els.startBtn.disabled = busy || !canUseMic || !idle;
-        els.answerBtn.disabled = busy || !canUseMic || !idle;
-        els.finalizeBtn.disabled = busy || role !== "caller-waiting";
-        els.resetBtn.disabled = busy;
-        els.copyBtn.disabled = !els.outgoing.value;
+        $("inviteBtn").disabled = busy || !canUseMic || role === "guest";
+        $("addBtn").disabled = busy || !pending;
+        $("joinBtn").disabled = busy || !canUseMic || role !== null;
+        $("nameBox").disabled = role !== null;
+        $("muteBtn").disabled = !localStream;
+        $("muteBtn").textContent = muted ? "Unmute" : "Mute";
+        $("leaveBtn").disabled = role === null;
+        $("copyBtn").disabled = !$("outgoingBox").value;
       }
 
-      // ---------- Core helpers ----------
+      function myName() {
+        return $("nameBox").value.trim() || "Guest " + myId.slice(0, 4);
+      }
 
-      async function getMicrophone() {
+      function showPeer(peer) {
+        if (!peer.el) {
+          if (!peers.size || !$("peers").querySelector(".peer"))
+            $("peers").textContent = "";
+          peer.el = document.createElement("div");
+          peer.el.className = "peer";
+          peer.label = document.createElement("div");
+          peer.audio = document.createElement("audio");
+          peer.audio.autoplay = true;
+          peer.audio.controls = true;
+          peer.el.append(peer.label, peer.audio);
+          $("peers").append(peer.el);
+        }
+        // textContent, never innerHTML: names come from other people
+        peer.label.textContent = `${peer.name} (${peer.pc.connectionState})`;
+      }
+
+      function removePeer(id) {
+        const peer = peers.get(id);
+        if (!peer) return;
+        peers.delete(id);
+        closePeer(peer);
+        if (!peers.size) $("peers").textContent = "Nobody else yet.";
+      }
+
+      function closePeer(peer) {
+        peer.pc.onconnectionstatechange = null;
+        peer.pc.ontrack = null;
+        peer.dc.onclose = null;
+        peer.pc.close();
+        peer.el?.remove();
+      }
+
+      // ---------- Connections ----------
+
+      async function ensureMicrophone() {
+        if (localStream) return;
+        const mySession = session;
+        let stream;
         try {
-          return await navigator.mediaDevices.getUserMedia({
-            audio: true,
-            video: false,
-          });
+          stream = await navigator.mediaDevices.getUserMedia({ audio: true });
         } catch (e) {
           const reasons = {
             NotAllowedError: "Microphone permission was denied.",
@@ -212,221 +245,321 @@
             reasons[e.name] || "Could not access microphone: " + e.message,
           );
         }
+        if (mySession !== session) {
+          stream.getTracks().forEach((t) => t.stop());
+          throw new Error("Cancelled.");
+        }
+        localStream = stream;
+        localStream.getAudioTracks().forEach((t) => (t.enabled = !muted));
       }
 
-      function createPeerConnection() {
-        pc = new RTCPeerConnection(RTC_CONFIG);
-        const c = pc; // local reference so handlers stay correct after a reset
+      function createPeer(id, name) {
+        const pc = new RTCPeerConnection(RTC_CONFIG);
+        // Negotiated channel: both sides create it with the same id
+        const dc = pc.createDataChannel("signal", { negotiated: true, id: 0 });
+        const peer = { id, name, pc, dc, el: null };
+        localStream.getTracks().forEach((t) => pc.addTrack(t, localStream));
 
-        c.ontrack = (event) => {
-          els.remoteAudio.srcObject = event.streams[0];
-        };
-
-        c.onconnectionstatechange = () => {
-          const state = c.connectionState;
-          setConnState(state);
-          if (state === "connected") {
-            setStatus("Connected. Audio should be flowing.", "ok");
-          } else if (state === "disconnected") {
-            setStatus(
-              "Connection interrupted. It may recover on its own.",
-              "warn",
+        pc.ontrack = (event) => {
+          showPeer(peer);
+          peer.audio.srcObject = event.streams[0];
+          peer.audio
+            .play()
+            .catch(() =>
+              setStatus(
+                "Your browser blocked playback. Press play on each participant.",
+                "warn",
+              ),
             );
-          } else if (state === "failed") {
+        };
+        pc.onconnectionstatechange = () => {
+          if (peer.el) showPeer(peer);
+          if (pc.connectionState === "connected")
+            setStatus(`Connected to ${peer.name}.`, "ok");
+          if (pc.connectionState === "failed") {
             setStatus(
-              "Connection failed. This often happens behind strict firewalls or NATs, which need a TURN relay. Reset and try again.",
+              `Connection to ${peer.name} failed. Strict firewalls or NATs need a TURN relay.`,
               "error",
             );
+            if (role === "host") dropGuest(peer.id);
           }
         };
-
-        return c;
+        dc.onopen = () => onChannelOpen(peer);
+        dc.onmessage = (event) =>
+          onMessage(peer, event.data).catch(console.error);
+        dc.onclose = () => {
+          if (role === "host") dropGuest(peer.id);
+          else if (peer.id === hostId) {
+            removePeer(peer.id);
+            setStatus(
+              "The host left. You can keep talking, but nobody new can join.",
+              "warn",
+            );
+          } else removePeer(peer.id);
+        };
+        return peer;
       }
 
-      async function attachMicrophone(connection) {
-        localStream = await getMicrophone();
-        localStream
-          .getTracks()
-          .forEach((track) => connection.addTrack(track, localStream));
-      }
-
-      // Resolves once all ICE candidates are in the local description,
-      // so the copy-paste blob is complete. Falls back after a timeout.
-      function waitForIceComplete(connection) {
-        if (connection.iceGatheringState === "complete")
-          return Promise.resolve();
-
+      function waitForIceComplete(pc) {
+        if (pc.iceGatheringState === "complete") return Promise.resolve();
         return new Promise((resolve) => {
           const finish = () => {
             clearTimeout(timer);
-            connection.removeEventListener("icegatheringstatechange", onChange);
+            pc.removeEventListener("icegatheringstatechange", onChange);
             resolve();
           };
-          const onChange = () => {
-            if (connection.iceGatheringState === "complete") finish();
-          };
-          const timer = setTimeout(() => {
-            console.warn(
-              "ICE gathering timed out; using the candidates gathered so far.",
-            );
-            finish();
-          }, ICE_TIMEOUT_MS);
-
-          connection.addEventListener("icegatheringstatechange", onChange);
+          const onChange = () =>
+            pc.iceGatheringState === "complete" && finish();
+          const timer = setTimeout(finish, ICE_TIMEOUT_MS);
+          pc.addEventListener("icegatheringstatechange", onChange);
         });
       }
 
-      function encodeDescription(desc) {
-        return JSON.stringify({ type: desc.type, sdp: desc.sdp });
+      async function describe(pc, type) {
+        await pc.setLocalDescription(
+          type === "offer" ? await pc.createOffer() : await pc.createAnswer(),
+        );
+        await waitForIceComplete(pc);
+        return { type: pc.localDescription.type, sdp: pc.localDescription.sdp };
       }
 
-      function decodeDescription(text, expectedType) {
+      // ---------- Automatic signaling between guests (relayed by host) ----------
+
+      function send(peer, message) {
+        if (peer?.dc.readyState === "open")
+          peer.dc.send(JSON.stringify(message));
+      }
+
+      function onChannelOpen(peer) {
+        if (role !== "host") return;
+        showPeer(peer);
+        // Tell the newcomer who is already here; the newcomer calls each of them
+        const others = [...peers.values()]
+          .filter((p) => p !== peer && p.dc.readyState === "open")
+          .map((p) => ({ id: p.id, name: p.name }));
+        send(peer, { t: "intro", peers: others });
+      }
+
+      function dropGuest(id) {
+        if (!peers.has(id)) return;
+        removePeer(id);
+        peers.forEach((p) => send(p, { t: "left", id }));
+      }
+
+      async function onMessage(from, data) {
+        const msg = JSON.parse(data);
+        if (msg.t === "bye") {
+          return role === "host" ? dropGuest(from.id) : removePeer(from.id);
+        }
+        if (role === "host") {
+          // Forward, stamping the real sender so nobody can pose as someone else
+          if (msg.t === "signal")
+            send(peers.get(msg.to), { ...msg, from: from.id, name: from.name });
+          return;
+        }
+        if (from.id !== hostId) return; // guests only take instructions from the host
+        const mySession = session;
+
+        if (msg.t === "left") removePeer(msg.id);
+
+        if (msg.t === "intro") {
+          for (const other of msg.peers) {
+            const peer = createPeer(other.id, other.name);
+            peers.set(peer.id, peer);
+            showPeer(peer);
+            const desc = await describe(peer.pc, "offer");
+            if (mySession !== session) return;
+            send(from, { t: "signal", to: peer.id, desc });
+          }
+        }
+
+        if (msg.t === "signal" && msg.desc.type === "offer") {
+          removePeer(msg.from);
+          const peer = createPeer(msg.from, msg.name);
+          peers.set(peer.id, peer);
+          showPeer(peer);
+          await peer.pc.setRemoteDescription(msg.desc);
+          const desc = await describe(peer.pc, "answer");
+          if (mySession !== session) return;
+          send(from, { t: "signal", to: peer.id, desc });
+        }
+
+        if (msg.t === "signal" && msg.desc.type === "answer") {
+          await peers.get(msg.from)?.pc.setRemoteDescription(msg.desc);
+        }
+      }
+
+      // ---------- Manual steps ----------
+
+      function readInbox(expectedType) {
         let data;
         try {
-          data = JSON.parse(text);
+          data = JSON.parse($("incomingBox").value);
         } catch {
           throw new Error(
-            "The pasted text is not valid. Make sure you copied the entire Outbox contents.",
+            "The pasted text is not valid. Make sure you copied all of it.",
           );
         }
         if (
           !data ||
           typeof data.sdp !== "string" ||
-          typeof data.type !== "string"
+          typeof data.from !== "string"
         ) {
-          throw new Error(
-            "The pasted text is missing session description fields.",
-          );
+          throw new Error("The pasted text is missing session fields.");
         }
         if (data.type !== expectedType) {
           throw new Error(
-            `Expected an ${expectedType} but received an ${data.type}. Check that you pasted the right text.`,
+            expectedType === "offer"
+              ? "That is not an invite."
+              : "That is not a reply.",
           );
         }
-        return new RTCSessionDescription(data);
+        return data;
       }
 
-      function closeConnection() {
-        if (pc) {
-          pc.onconnectionstatechange = null;
-          pc.ontrack = null;
-          pc.close();
-          pc = null;
-        }
-        if (localStream) {
-          localStream.getTracks().forEach((track) => track.stop());
-          localStream = null;
-        }
-        els.remoteAudio.srcObject = null;
-        role = null;
-        setConnState("not started");
-      }
-
-      // Runs one step with a busy lock, consistent error reporting,
-      // and cleanup if the call never got past the first step.
       async function runStep(label, fn) {
         if (busy) return;
         busy = true;
         updateButtons();
+        const mySession = session;
         try {
-          await fn();
+          await fn(mySession);
         } catch (e) {
           console.error(e);
-          setStatus(`${label} failed: ${e.message}`, "error");
-          if (role === null) closeConnection();
+          if (mySession === session) {
+            setStatus(`${label} failed: ${e.message}`, "error");
+            if (role === null) reset();
+          }
         } finally {
           busy = false;
           updateButtons();
         }
       }
 
-      // ---------- Step 1: Caller creates offer ----------
-
-      els.startBtn.onclick = () =>
-        runStep("Generating offer", async () => {
-          setStatus("Requesting microphone access…");
-          createPeerConnection();
-          await attachMicrophone(pc);
-
-          setStatus("Creating offer and gathering network addresses…");
-          await pc.setLocalDescription(await pc.createOffer());
-          await waitForIceComplete(pc);
-
-          els.outgoing.value = encodeDescription(pc.localDescription);
-          role = "caller-waiting";
+      $("inviteBtn").onclick = () =>
+        runStep("Creating invite", async (mySession) => {
+          setStatus("Creating invite…");
+          await ensureMicrophone();
+          if (pending) closePeer(pending.peer); // replace an unused invite
+          pending = null;
+          const peer = createPeer(null, "Guest");
+          const invite = randomId();
+          const desc = await describe(peer.pc, "offer");
+          if (mySession !== session) return closePeer(peer);
+          role = "host";
+          pending = { peer, invite };
+          $("incomingBox").value = "";
+          $("outgoingBox").value = JSON.stringify({
+            ...desc,
+            from: myId,
+            name: myName(),
+            invite,
+          });
           setStatus(
-            "Offer ready. Copy the Outbox text and send it to the other person. Then paste their answer in Step 3.",
+            "Invite ready. Send it to ONE guest, then paste their reply in the Inbox.",
             "ok",
           );
         });
 
-      // ---------- Step 2: Receiver creates answer ----------
-
-      els.answerBtn.onclick = () =>
-        runStep("Accepting offer", async () => {
-          const offer = decodeDescription(els.incoming.value, "offer");
-
-          setStatus("Requesting microphone access…");
-          createPeerConnection();
-          await attachMicrophone(pc);
-
-          await pc.setRemoteDescription(offer);
-          await pc.setLocalDescription(await pc.createAnswer());
-
-          setStatus("Gathering network addresses…");
-          await waitForIceComplete(pc);
-
-          els.outgoing.value = encodeDescription(pc.localDescription);
-          role = "receiver-done";
+      $("addBtn").onclick = () =>
+        runStep("Adding guest", async () => {
+          const reply = readInbox("answer");
+          if (reply.invite !== pending.invite)
+            throw new Error("That reply belongs to an older invite.");
+          const { peer } = pending;
+          await peer.pc.setRemoteDescription({
+            type: reply.type,
+            sdp: reply.sdp,
+          });
+          peer.id = reply.from;
+          peer.name = String(reply.name).slice(0, 30);
+          peers.set(peer.id, peer);
+          showPeer(peer);
+          pending = null;
+          $("incomingBox").value = "";
+          $("outgoingBox").value = "";
           setStatus(
-            "Answer ready. Copy the Outbox text and send it back to the caller.",
-            "ok",
+            `Connecting to ${peer.name}… Create another invite to add more people.`,
           );
         });
 
-      // ---------- Step 3: Caller applies answer ----------
-
-      els.finalizeBtn.onclick = () =>
-        runStep("Completing connection", async () => {
-          const answer = decodeDescription(els.incoming.value, "answer");
-
-          setStatus("Applying answer…");
-          await pc.setRemoteDescription(answer);
-
-          role = "caller-done";
-          setStatus("Answer applied. Waiting for the connection to establish…");
+      $("joinBtn").onclick = () =>
+        runStep("Joining", async (mySession) => {
+          const invite = readInbox("offer");
+          setStatus("Creating reply…");
+          await ensureMicrophone();
+          hostId = invite.from;
+          const peer = createPeer(hostId, String(invite.name).slice(0, 30));
+          peers.set(hostId, peer);
+          await peer.pc.setRemoteDescription({
+            type: invite.type,
+            sdp: invite.sdp,
+          });
+          const desc = await describe(peer.pc, "answer");
+          if (mySession !== session) return;
+          role = "guest";
+          showPeer(peer);
+          $("incomingBox").value = "";
+          $("outgoingBox").value = JSON.stringify({
+            ...desc,
+            from: myId,
+            name: myName(),
+            invite: invite.invite,
+          });
+          setStatus("Reply ready. Send it back to the host.", "ok");
         });
 
-      // ---------- Utilities ----------
+      // ---------- Controls ----------
 
-      els.copyBtn.onclick = async () => {
-        try {
-          await navigator.clipboard.writeText(els.outgoing.value);
-          setStatus("Copied to clipboard.", "ok");
-        } catch {
-          els.outgoing.removeAttribute("readonly");
-          els.outgoing.select();
-          document.execCommand("copy");
-          els.outgoing.setAttribute("readonly", "");
-          setStatus("Copied to clipboard.", "ok");
-        }
-      };
-
-      els.resetBtn.onclick = () => {
-        closeConnection();
-        els.incoming.value = "";
-        els.outgoing.value = "";
-        setStatus("Reset. You can start a new call.");
+      $("muteBtn").onclick = () => {
+        muted = !muted;
+        localStream?.getAudioTracks().forEach((t) => (t.enabled = !muted));
         updateButtons();
       };
 
-      // ---------- Init ----------
+      $("copyBtn").onclick = async () => {
+        try {
+          await navigator.clipboard.writeText($("outgoingBox").value);
+        } catch {
+          $("outgoingBox").select();
+          document.execCommand("copy");
+        }
+        setStatus("Copied to clipboard.", "ok");
+      };
+
+      function reset() {
+        session++;
+        peers.forEach((p) => send(p, { t: "bye" }));
+        const closing = [...peers.values()];
+        if (pending) closing.push(pending.peer);
+        peers.clear();
+        pending = null;
+        // Detach now, close shortly after so "bye" can be delivered
+        closing.forEach((p) => {
+          p.pc.onconnectionstatechange = p.pc.ontrack = null;
+          p.dc.onclose = p.dc.onmessage = p.dc.onopen = null;
+          p.el?.remove();
+          setTimeout(() => p.pc.close(), 200);
+        });
+        localStream?.getTracks().forEach((t) => t.stop());
+        localStream = null;
+        role = hostId = null;
+        muted = false;
+        myId = randomId();
+        $("peers").textContent = "Nobody else yet.";
+        $("incomingBox").value = $("outgoingBox").value = "";
+      }
+
+      $("leaveBtn").onclick = () => {
+        reset();
+        setStatus("You left the call.");
+        updateButtons();
+      };
+      window.addEventListener("pagehide", reset);
+      window.addEventListener("pageshow", updateButtons);
 
       if (!window.isSecureContext || !navigator.mediaDevices) {
-        setStatus(
-          "Microphone access requires HTTPS or localhost. Open this page from a secure address.",
-          "warn",
-        );
+        setStatus("Microphone access requires HTTPS or localhost.", "warn");
       }
       updateButtons();
     </script>
