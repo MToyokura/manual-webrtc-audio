@@ -5,6 +5,17 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Manual WebRTC Group Call</title>
     <style>
+      :root {
+        --accent: #007bff;
+        --accent-soft: #e7f1ff;
+      }
+      body[data-role="guest"] {
+        --accent: #0f7b5f;
+        --accent-soft: #e3f4ee;
+      }
+      [hidden] {
+        display: none !important;
+      }
       body {
         font-family: Arial, sans-serif;
         max-width: 700px;
@@ -20,22 +31,29 @@
         border-radius: 8px;
         box-shadow: 0 2px 5px rgba(0, 0, 0, 0.1);
       }
+      .card h3 {
+        margin-top: 0;
+      }
       textarea,
       input {
         width: 100%;
         box-sizing: border-box;
         margin-top: 5px;
+        border: 1px solid #ccc;
+        border-radius: 4px;
       }
       textarea {
         height: 110px;
+        padding: 8px;
         font-family: monospace;
         font-size: 12px;
       }
       input {
-        padding: 8px;
+        padding: 9px;
+        font-size: 14px;
       }
       button {
-        background: #007bff;
+        background: var(--accent);
         color: #fff;
         border: 0;
         padding: 10px 15px;
@@ -44,7 +62,7 @@
         margin: 5px 5px 0 0;
       }
       button:hover:not(:disabled) {
-        background: #0056b3;
+        filter: brightness(0.85);
       }
       button:disabled {
         background: #ccc;
@@ -53,16 +71,46 @@
       button.secondary {
         background: #6c757d;
       }
-      button.secondary:hover:not(:disabled) {
-        background: #545b62;
+      button.secondary:disabled {
+        background: #ccc;
       }
-      audio {
-        width: 100%;
-        margin-top: 8px;
+      button.danger:not(:disabled) {
+        background: #c82333;
+      }
+      .choices {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px;
+        margin-top: 15px;
+      }
+      .choice {
+        flex: 1 1 240px;
+        margin: 0;
+        padding: 20px;
+        text-align: left;
+        font-size: 14px;
+        line-height: 1.4;
+      }
+      .choice b {
+        display: block;
+        font-size: 18px;
+        margin-bottom: 6px;
+      }
+      #chooseGuest:not(:disabled) {
+        background: #0f7b5f;
+      }
+      .banner {
+        background: var(--accent-soft);
+        border-left: 6px solid var(--accent);
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        align-items: center;
+        gap: 10px;
       }
       .step-title {
         font-weight: bold;
-        color: #007bff;
+        color: var(--accent);
         margin-bottom: 5px;
       }
       .hint {
@@ -92,64 +140,155 @@
         border-top: 1px solid #eee;
         padding: 10px 0;
       }
+      audio {
+        width: 100%;
+        margin-top: 8px;
+      }
+      #messages {
+        height: 220px;
+        overflow-y: auto;
+        border: 1px solid #ddd;
+        border-radius: 4px;
+        padding: 10px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        font-size: 14px;
+      }
+      .msg {
+        align-self: flex-start;
+        max-width: 80%;
+        background: #eef0f3;
+        border-radius: 8px;
+        padding: 7px 10px;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+      .msg.mine {
+        align-self: flex-end;
+        background: var(--accent-soft);
+      }
+      .msg small {
+        display: block;
+        color: #666;
+        font-size: 11px;
+        margin-bottom: 2px;
+      }
+      #chatForm {
+        display: flex;
+        gap: 8px;
+        margin-top: 8px;
+      }
+      #chatForm input,
+      #chatForm button {
+        margin: 0;
+      }
     </style>
   </head>
   <body>
     <h2>🎙️ Manual WebRTC Group Call</h2>
     <p>
-      Peer-to-peer group audio with copy/paste signaling. Use headphones to
-      avoid echo. Works best with up to about 6 people.
+      Peer-to-peer group audio and chat with copy/paste signaling. Use
+      headphones to avoid echo. Works best with up to about 6 people.
     </p>
 
-    <div id="status" class="status">Ready.</div>
+    <div id="status" class="status" role="status">Ready.</div>
 
-    <div class="card">
+    <!-- Start screen -->
+    <div id="startView" class="card">
       <label for="nameBox"><b>Your name</b></label>
       <input id="nameBox" maxlength="30" placeholder="e.g. Sam" />
-      <button id="muteBtn" class="secondary">Mute</button>
-      <button id="leaveBtn" class="secondary">Leave call</button>
+      <p class="hint">Enter your name, then choose a role.</p>
+      <div class="choices">
+        <button id="chooseHost" class="choice">
+          <b>🏠 Host</b>Start the call and invite people. One person only.
+        </button>
+        <button id="chooseGuest" class="choice">
+          <b>🎟️ Guest</b>Join using an invite the host sent you.
+        </button>
+      </div>
     </div>
 
-    <div class="card">
-      <h3>Participants</h3>
-      <div id="peers" class="hint">Nobody else yet.</div>
-    </div>
+    <div id="callView" hidden>
+      <div class="card banner">
+        <b id="roleLabel"></b>
+        <div>
+          <button id="muteBtn" class="secondary">Mute</button>
+          <button id="leaveBtn" class="danger"></button>
+        </div>
+      </div>
 
-    <div class="card">
-      <div class="step-title">Host (one person)</div>
-      <p class="hint">
-        For each guest: create an invite, send it, paste their reply below, then
-        add them.
-      </p>
-      <button id="inviteBtn">1. Create invite</button>
-      <button id="addBtn">3. Add guest from reply</button>
-    </div>
+      <!-- Host setup -->
+      <div id="hostSetup">
+        <div class="card">
+          <div class="step-title">Step 1: Create an invite</div>
+          <p class="hint">Each guest needs their own invite.</p>
+          <button id="inviteBtn">Create invite</button>
+          <textarea
+            id="inviteOut"
+            readonly
+            aria-label="Invite code"
+            placeholder="Your invite code will appear here..."
+          ></textarea>
+          <button id="copyInviteBtn" class="secondary">Copy invite</button>
+        </div>
+        <div class="card">
+          <div class="step-title">Step 2: Add the guest</div>
+          <p class="hint">Paste the reply your guest sent back.</p>
+          <textarea
+            id="replyIn"
+            aria-label="Guest reply"
+            placeholder="Paste the guest's reply here..."
+          ></textarea>
+          <button id="addBtn">Add guest</button>
+        </div>
+      </div>
 
-    <div class="card">
-      <div class="step-title">Guest (everyone else)</div>
-      <p class="hint">
-        Paste the host's invite below, then send your reply back to the host.
-        You will be connected to the other guests automatically.
-      </p>
-      <button id="joinBtn">2. Join and create reply</button>
-    </div>
+      <!-- Guest setup -->
+      <div id="guestSetup">
+        <div class="card">
+          <div class="step-title">Step 1: Paste your invite</div>
+          <textarea
+            id="inviteIn"
+            aria-label="Host invite"
+            placeholder="Paste the host's invite here..."
+          ></textarea>
+          <button id="joinBtn">Create reply</button>
+        </div>
+        <div class="card">
+          <div class="step-title">Step 2: Send your reply to the host</div>
+          <p class="hint">
+            You will connect once the host adds you. Other guests connect
+            automatically.
+          </p>
+          <textarea
+            id="replyOut"
+            readonly
+            aria-label="Your reply code"
+            placeholder="Your reply code will appear here..."
+          ></textarea>
+          <button id="copyReplyBtn" class="secondary">Copy reply</button>
+        </div>
+      </div>
 
-    <div class="card">
-      <div class="step-title">Inbox (paste what you received)</div>
-      <textarea
-        id="incomingBox"
-        placeholder="Paste the invite or reply here..."
-      ></textarea>
-    </div>
+      <div class="card">
+        <h3>Participants</h3>
+        <div id="peers" class="hint">Nobody else yet.</div>
+      </div>
 
-    <div class="card">
-      <div class="step-title">Outbox (send this to the other person)</div>
-      <textarea
-        id="outgoingBox"
-        readonly
-        placeholder="Your handshake code will appear here..."
-      ></textarea>
-      <button id="copyBtn" class="secondary">Copy</button>
+      <div class="card">
+        <h3>Chat</h3>
+        <div id="messages" role="log"></div>
+        <form id="chatForm">
+          <input
+            id="chatInput"
+            maxlength="500"
+            autocomplete="off"
+            aria-label="Message"
+          />
+          <button id="sendBtn">Send</button>
+        </form>
+      </div>
     </div>
 
     <script>
@@ -157,12 +296,16 @@
         iceServers: [{ urls: "stun:stun.l.google.com:19302" }],
       };
       const ICE_TIMEOUT_MS = 8000;
+      const MAX_CHAT = 500;
       const $ = (id) => document.getElementById(id);
       const randomId = () => Math.random().toString(36).slice(2, 10);
+      const filled = (id) => $(id).value.trim() !== "";
 
       let myId = randomId();
-      let role = null; // null | 'host' | 'guest'
+      let role = null; // null | 'host' | 'guest', chosen on the start screen
+      let joined = false; // guest only: a reply has been created
       let hostId = null; // guest only
+      let reachedHost = false; // guest only: setup is finished
       let pending = null; // host only: { peer, invite } awaiting a reply
       let localStream = null;
       let muted = false;
@@ -177,26 +320,73 @@
         $("status").className = "status " + type;
       }
 
-      function updateButtons() {
+      const openPeers = () =>
+        [...peers.values()].filter((p) => p.dc.readyState === "open");
+
+      function updateUI() {
         const canUseMic = !!navigator.mediaDevices;
-        $("inviteBtn").disabled = busy || !canUseMic || role === "guest";
-        $("addBtn").disabled = busy || !pending;
-        $("joinBtn").disabled = busy || !canUseMic || role !== null;
-        $("nameBox").disabled = role !== null;
+        const connected = openPeers().length > 0;
+
+        document.body.dataset.role = role || "";
+        $("startView").hidden = role !== null;
+        $("callView").hidden = role === null;
+        $("hostSetup").hidden = role !== "host";
+        // Once a guest is in, the setup steps are no longer needed
+        $("guestSetup").hidden = role !== "guest" || reachedHost;
+        $("roleLabel").textContent =
+          role === "host"
+            ? `🏠 Hosting as ${myName()}`
+            : `🎟️ Guest: ${myName()}`;
+
+        $("chooseHost").disabled = $("chooseGuest").disabled =
+          !filled("nameBox") || !canUseMic;
+
+        $("inviteBtn").disabled = busy;
+        $("inviteBtn").textContent = pending
+          ? "Replace invite"
+          : "Create invite";
+        $("copyInviteBtn").disabled = !filled("inviteOut");
+        $("replyIn").disabled = !pending;
+        $("addBtn").disabled = busy || !pending || !filled("replyIn");
+
+        $("inviteIn").disabled = joined;
+        $("joinBtn").disabled = busy || joined || !filled("inviteIn");
+        $("copyReplyBtn").disabled = !filled("replyOut");
+
         $("muteBtn").disabled = !localStream;
         $("muteBtn").textContent = muted ? "Unmute" : "Mute";
-        $("leaveBtn").disabled = role === null;
-        $("copyBtn").disabled = !$("outgoingBox").value;
+        const inCall = joined || pending || peers.size > 0;
+        $("leaveBtn").textContent = inCall ? "Leave call" : "Back";
+
+        $("chatInput").disabled = !connected;
+        $("chatInput").placeholder = connected
+          ? "Type a message..."
+          : "Chat unlocks when someone connects";
+        $("sendBtn").disabled = !connected || !filled("chatInput");
       }
 
       function myName() {
-        return $("nameBox").value.trim() || "Guest " + myId.slice(0, 4);
+        return $("nameBox").value.trim().slice(0, 30);
+      }
+
+      function addMessage(name, text, mine = false) {
+        const item = document.createElement("div");
+        item.className = mine ? "msg mine" : "msg";
+        const meta = document.createElement("small");
+        const time = new Date().toLocaleTimeString([], {
+          hour: "2-digit",
+          minute: "2-digit",
+        });
+        // textContent, never innerHTML: this text comes from other people
+        meta.textContent = `${mine ? "You" : name} · ${time}`;
+        item.append(meta, document.createTextNode(text));
+        $("messages").append(item);
+        $("messages").scrollTop = $("messages").scrollHeight;
       }
 
       function showPeer(peer) {
         if (!peer.el) {
-          if (!peers.size || !$("peers").querySelector(".peer"))
-            $("peers").textContent = "";
+          if (!$("peers").querySelector(".peer")) $("peers").textContent = "";
           peer.el = document.createElement("div");
           peer.el.className = "peer";
           peer.label = document.createElement("div");
@@ -206,8 +396,8 @@
           peer.el.append(peer.label, peer.audio);
           $("peers").append(peer.el);
         }
-        // textContent, never innerHTML: names come from other people
-        peer.label.textContent = `${peer.name} (${peer.pc.connectionState})`;
+        const tag = peer.id === hostId ? " 🏠 host" : "";
+        peer.label.textContent = `${peer.name}${tag} (${peer.pc.connectionState})`;
       }
 
       function removePeer(id) {
@@ -216,14 +406,23 @@
         peers.delete(id);
         closePeer(peer);
         if (!peers.size) $("peers").textContent = "Nobody else yet.";
+        updateUI();
       }
 
       function closePeer(peer) {
-        peer.pc.onconnectionstatechange = null;
-        peer.pc.ontrack = null;
-        peer.dc.onclose = null;
+        peer.pc.onconnectionstatechange = peer.pc.ontrack = null;
+        peer.dc.onopen = peer.dc.onmessage = peer.dc.onclose = null;
         peer.pc.close();
         peer.el?.remove();
+      }
+
+      function hostLeft() {
+        if (!peers.has(hostId)) return;
+        removePeer(hostId);
+        setStatus(
+          "The host left. You can keep talking, but nobody new can join.",
+          "warn",
+        );
       }
 
       // ---------- Connections ----------
@@ -283,19 +482,15 @@
             );
             if (role === "host") dropGuest(peer.id);
           }
+          updateUI();
         };
         dc.onopen = () => onChannelOpen(peer);
         dc.onmessage = (event) =>
           onMessage(peer, event.data).catch(console.error);
         dc.onclose = () => {
           if (role === "host") dropGuest(peer.id);
-          else if (peer.id === hostId) {
-            removePeer(peer.id);
-            setStatus(
-              "The host left. You can keep talking, but nobody new can join.",
-              "warn",
-            );
-          } else removePeer(peer.id);
+          else if (peer.id === hostId) hostLeft();
+          else removePeer(peer.id);
         };
         return peer;
       }
@@ -323,7 +518,7 @@
         return { type: pc.localDescription.type, sdp: pc.localDescription.sdp };
       }
 
-      // ---------- Automatic signaling between guests (relayed by host) ----------
+      // ---------- Messages over the data channels ----------
 
       function send(peer, message) {
         if (peer?.dc.readyState === "open")
@@ -331,11 +526,13 @@
       }
 
       function onChannelOpen(peer) {
-        if (role !== "host") return;
         showPeer(peer);
+        if (peer.id === hostId) reachedHost = true;
+        updateUI();
+        if (role !== "host") return;
         // Tell the newcomer who is already here; the newcomer calls each of them
-        const others = [...peers.values()]
-          .filter((p) => p !== peer && p.dc.readyState === "open")
+        const others = openPeers()
+          .filter((p) => p !== peer)
           .map((p) => ({ id: p.id, name: p.name }));
         send(peer, { t: "intro", peers: others });
       }
@@ -349,7 +546,14 @@
       async function onMessage(from, data) {
         const msg = JSON.parse(data);
         if (msg.t === "bye") {
-          return role === "host" ? dropGuest(from.id) : removePeer(from.id);
+          if (role === "host") return dropGuest(from.id);
+          return from.id === hostId ? hostLeft() : removePeer(from.id);
+        }
+        // Chat goes directly between every pair, so the sender is the channel
+        if (msg.t === "chat") {
+          if (typeof msg.text === "string")
+            addMessage(from.name, msg.text.slice(0, MAX_CHAT));
+          return;
         }
         if (role === "host") {
           // Forward, stamping the real sender so nobody can pose as someone else
@@ -391,10 +595,10 @@
 
       // ---------- Manual steps ----------
 
-      function readInbox(expectedType) {
+      function readCode(boxId, expectedType) {
         let data;
         try {
-          data = JSON.parse($("incomingBox").value);
+          data = JSON.parse($(boxId).value);
         } catch {
           throw new Error(
             "The pasted text is not valid. Make sure you copied all of it.",
@@ -420,7 +624,7 @@
       async function runStep(label, fn) {
         if (busy) return;
         busy = true;
-        updateButtons();
+        updateUI();
         const mySession = session;
         try {
           await fn(mySession);
@@ -428,11 +632,12 @@
           console.error(e);
           if (mySession === session) {
             setStatus(`${label} failed: ${e.message}`, "error");
-            if (role === null) reset();
+            // A failed join is cleaned up, keeping the pasted text for a retry
+            if (role === "guest" && !joined) endConnections();
           }
         } finally {
           busy = false;
-          updateButtons();
+          updateUI();
         }
       }
 
@@ -442,28 +647,28 @@
           await ensureMicrophone();
           if (pending) closePeer(pending.peer); // replace an unused invite
           pending = null;
+          $("inviteOut").value = $("replyIn").value = "";
+          updateUI();
           const peer = createPeer(null, "Guest");
           const invite = randomId();
           const desc = await describe(peer.pc, "offer");
           if (mySession !== session) return closePeer(peer);
-          role = "host";
           pending = { peer, invite };
-          $("incomingBox").value = "";
-          $("outgoingBox").value = JSON.stringify({
+          $("inviteOut").value = JSON.stringify({
             ...desc,
             from: myId,
             name: myName(),
             invite,
           });
           setStatus(
-            "Invite ready. Send it to ONE guest, then paste their reply in the Inbox.",
+            "Invite ready. Send it to ONE guest, then paste their reply in Step 2.",
             "ok",
           );
         });
 
       $("addBtn").onclick = () =>
         runStep("Adding guest", async () => {
-          const reply = readInbox("answer");
+          const reply = readCode("replyIn", "answer");
           if (reply.invite !== pending.invite)
             throw new Error("That reply belongs to an older invite.");
           const { peer } = pending;
@@ -476,8 +681,7 @@
           peers.set(peer.id, peer);
           showPeer(peer);
           pending = null;
-          $("incomingBox").value = "";
-          $("outgoingBox").value = "";
+          $("inviteOut").value = $("replyIn").value = "";
           setStatus(
             `Connecting to ${peer.name}… Create another invite to add more people.`,
           );
@@ -485,7 +689,7 @@
 
       $("joinBtn").onclick = () =>
         runStep("Joining", async (mySession) => {
-          const invite = readInbox("offer");
+          const invite = readCode("inviteIn", "offer");
           setStatus("Creating reply…");
           await ensureMicrophone();
           hostId = invite.from;
@@ -497,10 +701,9 @@
           });
           const desc = await describe(peer.pc, "answer");
           if (mySession !== session) return;
-          role = "guest";
+          joined = true;
           showPeer(peer);
-          $("incomingBox").value = "";
-          $("outgoingBox").value = JSON.stringify({
+          $("replyOut").value = JSON.stringify({
             ...desc,
             from: myId,
             name: myName(),
@@ -511,24 +714,52 @@
 
       // ---------- Controls ----------
 
+      function chooseRole(choice) {
+        role = choice;
+        setStatus(
+          choice === "host"
+            ? "Create an invite to get started."
+            : "Paste the invite from your host to get started.",
+        );
+        updateUI();
+      }
+      $("chooseHost").onclick = () => chooseRole("host");
+      $("chooseGuest").onclick = () => chooseRole("guest");
+
+      ["nameBox", "replyIn", "inviteIn", "chatInput"].forEach((id) =>
+        $(id).addEventListener("input", updateUI),
+      );
+
+      $("chatForm").onsubmit = (event) => {
+        event.preventDefault();
+        const text = $("chatInput").value.trim().slice(0, MAX_CHAT);
+        const targets = openPeers();
+        if (!text || !targets.length) return;
+        targets.forEach((p) => send(p, { t: "chat", text }));
+        addMessage(myName(), text, true);
+        $("chatInput").value = "";
+        updateUI();
+      };
+
       $("muteBtn").onclick = () => {
         muted = !muted;
         localStream?.getAudioTracks().forEach((t) => (t.enabled = !muted));
-        updateButtons();
+        updateUI();
       };
 
-      $("copyBtn").onclick = async () => {
+      async function copy(boxId) {
         try {
-          await navigator.clipboard.writeText($("outgoingBox").value);
+          await navigator.clipboard.writeText($(boxId).value);
         } catch {
-          $("outgoingBox").select();
+          $(boxId).select();
           document.execCommand("copy");
         }
         setStatus("Copied to clipboard.", "ok");
-      };
+      }
+      $("copyInviteBtn").onclick = () => copy("inviteOut");
+      $("copyReplyBtn").onclick = () => copy("replyOut");
 
-      function reset() {
-        session++;
+      function endConnections() {
         peers.forEach((p) => send(p, { t: "bye" }));
         const closing = [...peers.values()];
         if (pending) closing.push(pending.peer);
@@ -543,25 +774,36 @@
         });
         localStream?.getTracks().forEach((t) => t.stop());
         localStream = null;
-        role = hostId = null;
+        joined = reachedHost = false;
+        hostId = null;
+        $("peers").textContent = "Nobody else yet.";
+      }
+
+      function reset() {
+        session++;
+        endConnections();
+        role = null;
         muted = false;
         myId = randomId();
-        $("peers").textContent = "Nobody else yet.";
-        $("incomingBox").value = $("outgoingBox").value = "";
+        ["inviteOut", "replyIn", "inviteIn", "replyOut", "chatInput"].forEach(
+          (id) => ($(id).value = ""),
+        );
+        $("messages").textContent = "";
       }
 
       $("leaveBtn").onclick = () => {
+        const wasInCall = $("leaveBtn").textContent === "Leave call";
         reset();
-        setStatus("You left the call.");
-        updateButtons();
+        setStatus(wasInCall ? "You left the call." : "Ready.");
+        updateUI();
       };
       window.addEventListener("pagehide", reset);
-      window.addEventListener("pageshow", updateButtons);
+      window.addEventListener("pageshow", updateUI);
 
       if (!window.isSecureContext || !navigator.mediaDevices) {
         setStatus("Microphone access requires HTTPS or localhost.", "warn");
       }
-      updateButtons();
+      updateUI();
     </script>
   </body>
 </html>
